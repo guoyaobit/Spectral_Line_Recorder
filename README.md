@@ -93,7 +93,7 @@ sudo systemctl daemon-reload
 On upgrades, stop the service before replacing the executable, and preserve
 the deployed `config.yaml`.
 The working directory must remain the installation directory: Recorder reads
-both configuration and the FITS template there, and writes `log_*.log` there.
+both configuration and the FITS template there. Systemd captures console logs in the journal.
 
 Before starting, edit `/opt/Spectral_Line_Recorder/config.yaml` and verify that
 `Storage_folder` (default `/data`) is mounted and writable by root. No account

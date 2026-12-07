@@ -14,9 +14,7 @@
 #include <iostream>
 #include "spdlog/spdlog.h"
 #include "spdlog/async.h"
-#include "spdlog/sinks/daily_file_sink.h"
-#include "spdlog/sinks/stdout_color_sinks.h"
-#include <spdlog/sinks/basic_file_sink.h>
+#include "spdlog/sinks/stdout_sinks.h"
 #include <iomanip>
 #include <sys/stat.h> 
 #include <filesystem>
@@ -99,34 +97,16 @@ public:
     }
     void initlog()
     {
-        // 生成带时间戳的日志文件名
-        auto now = std::chrono::system_clock::now();
-        std::time_t t = std::chrono::system_clock::to_time_t(now);
-        std::tm tm = *std::localtime(&t);
-
-        std::ostringstream oss;
-        oss << "log_" << std::put_time(&tm, "%Y-%m-%d_%H-%M-%S") << ".log";
-        std::string logfile = oss.str();
-
-        // 初始化 spdlog 线程池（队列大小、线程数）
-        spdlog::init_thread_pool(1 << 16, 1); // 64K 队列，1 个后台线程
-
-        // 创建文件 sink
-        auto file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(logfile, true);
-
-        // 创建异步 logger
+        spdlog::init_thread_pool(1 << 16, 1);
         logger_ = std::make_shared<spdlog::async_logger>(
             "async_logger",
-            file_sink,
+            std::make_shared<spdlog::sinks::stdout_sink_mt>(),
             spdlog::thread_pool(),
             spdlog::async_overflow_policy::block);
-
-        // 设置为默认 logger
         spdlog::set_default_logger(logger_);
         spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [thread %t] [%^%l%$] %v");
         spdlog::set_level(spdlog::level::debug);
         spdlog::flush_every(std::chrono::seconds(1));
-        printf("程序启动，日志文件: %s\n", logfile.c_str());
     }
     // default para
     std::vector<uint16_t> result_ports;
