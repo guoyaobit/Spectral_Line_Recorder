@@ -95,6 +95,19 @@ the deployed `config.yaml`.
 The working directory must remain the installation directory: Recorder reads
 both configuration and the FITS template there. Systemd captures console logs in the journal.
 
+For persistent archives, install the same journald policy used on the
+processing nodes. It applies to the whole host journal. The configured
+limits are 64 GiB total, 10 GiB free-space target, and 365 days of retention.
+Files rotate at 128 MiB or after one day, with a file-count limit of 1024.
+Space and file-count limits can shorten retention.
+
+~~~sh
+sudo install -D -m 0644 systemd/90-spectral-line-journal.conf /etc/systemd/journald.conf.d/90-spectral-line-journal.conf
+sudo systemctl restart systemd-journald
+sudo journalctl --flush
+sudo journalctl --disk-usage
+~~~
+
 Before starting, edit `/opt/Spectral_Line_Recorder/config.yaml` and verify that
 `Storage_folder` (default `/data`) is mounted and writable by root. No account
 creation or ownership changes are needed. Root may still be restricted by
