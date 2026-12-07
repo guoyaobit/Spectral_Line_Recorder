@@ -1,3 +1,4 @@
+#include <FrequencyFilename.hpp>
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -288,11 +289,11 @@ void write_spectrum_frame(const CompletedSpectrum &result) {
       const char beam_name = header.beam_id == 0 ? 'A' : 'B';
       const int filename_length = snprintf(
           writer.basefilename, sizeof(writer.basefilename),
-          "%s/sb%02u_w%u_%.2f-%.2fMHz_%c_%s_%u", cfg.folder.c_str(),
-          static_cast<unsigned>(header.subband_id),
-          static_cast<unsigned>(header.window_id), f_start / 1e6,
-          f_stop / 1e6, beam_name, cfg.source_label(),
-          static_cast<unsigned>(header.n_channels));
+          "%s/%s-%sMHz_sb%02u_%c_w%u", cfg.folder.c_str(),
+          frequency_filename_mhz(f_start).c_str(),
+          frequency_filename_mhz(f_stop).c_str(),
+          static_cast<unsigned>(header.subband_id), beam_name,
+          static_cast<unsigned>(header.window_id));
       if (filename_length < 0 ||
           static_cast<size_t>(filename_length) >= sizeof(writer.basefilename)) {
         cfg.logger_->error(
@@ -569,7 +570,7 @@ bool enqueue_continuum(ContinuumResult result) {
 void continuum_worker() {
   bind_current_thread(writer_cpu_slot(0), "continuum");
   const std::string filename =
-      cfg.folder + "/continuum_" + cfg.source_label() + ".fits";
+      cfg.folder + "/tp.fits";
   std::error_code path_error;
   const bool already_exists = std::filesystem::exists(filename, path_error);
   if (already_exists || !continuum_fits.create(filename, 0)) {
