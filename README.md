@@ -2,9 +2,9 @@
 
 The recorder accepts complete spectral or continuum results over ZeroMQ/TCP
 and writes SDFITS output. Every unique entry in `result_ports` opens one PULL
-endpoint. Processing servers may start before the recorder;
-while no Writer is connected their non-blocking PUSH sockets discard results,
-then automatically resume after this process starts. Each logical window has a
+endpoint. Start Recorder before the processing servers. Their non-blocking
+PUSH sockets discard results while disconnected and resume sending after
+they connect. Each logical window has a
 send high-water mark of one, so at most one already queued result can survive a
 mid-run disconnect.
 
@@ -75,6 +75,47 @@ The script does not perform baseline subtraction. See
 [`SDFITS_REDUCTION.md`](SDFITS_REDUCTION.md) for calibration equations,
 frequency and time metadata requirements, CLASS plotting commands, a complete
 NH3(1,1) example, and the validation checklist.
+
+## Deploy with Ansible
+
+The deployment playbook lives in the
+[Spectral_line repository](https://github.com/guoyaobit/Spectral_line/blob/master/ansible/README.md#storage-node).
+On the controller, keep both checkouts under the same parent directory.
+Update the local Recorder checkout to the intended version before deployment.
+The playbook uses the local files and does not fetch from GitHub.
+
+Run from the `Spectral_line` repository root between scans. The inventory
+must list STORAGE in `store_node` or `spectral_line_storage_servers`.
+Stop the compute senders before upgrading Recorder.
+
+```sh
+ansible-playbook -i ansible/inventory.yml ansible/deploy.yml --tags recorder
+```
+
+Use `--tags storage` to include display tools, or `--tags storage_tools`
+to update only those tools without stopping Recorder. An unfiltered deployment
+also updates the compute nodes. For a different Recorder checkout, append
+`-e spectral_line_recorder_source_dir=/absolute/path/to/Spectral_Line_Recorder`.
+
+Ansible compiles and tests Recorder on STORAGE before stopping the installed
+service. It replaces the executable, FITS template and systemd unit, reloads
+systemd and leaves Recorder stopped. An existing
+`/opt/Spectral_Line_Recorder/config.yaml` is preserved. On a new installation,
+review the copied configuration before starting the service.
+
+On STORAGE, verify the mounted data volume, result ports, observation mode
+and observation ID. Start Recorder and confirm a new startup message for each
+configured port before starting the compute nodes.
+
+```sh
+sudo systemctl start spectral-line-recorder
+sudo systemctl status spectral-line-recorder --no-pager -l
+sudo journalctl -u spectral-line-recorder -n 30 --no-pager
+```
+
+At scan end, stop the compute nodes first, then run
+`sudo systemctl stop spectral-line-recorder` on STORAGE. The compute cluster's
+`service-control.sh` does not control Recorder.
 
 ## Manage with systemd
 
