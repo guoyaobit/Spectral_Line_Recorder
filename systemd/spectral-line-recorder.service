@@ -14,7 +14,7 @@ SyslogIdentifier=spectral-line-recorder
 Restart=no
 KillSignal=SIGTERM
 KillMode=control-group
-TimeoutStopSec=30
+TimeoutStopSec=10
 UMask=0027
 NoNewPrivileges=true
 

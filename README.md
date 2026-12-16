@@ -135,11 +135,11 @@ opt-in with `sudo systemctl enable spectral-line-recorder`; it is not enabled
 by installation. Configuration changes require stopping and starting the
 service. Recorder and a manually started copy must not run on the same ports.
 
-There is currently no graceful signal shutdown/queue-draining implementation.
-`systemctl stop` sends SIGTERM; queued results may be lost. Stop upstream
-senders first and allow pending writes to finish before stopping Recorder.
-This is not a guarantee that all queued rows have been saved. Check output
-files after an interrupted observation. `restart` has the same limitation.
+Stop the compute nodes first, then stop Recorder. SIGTERM and Ctrl+C let
+each input drain until 50 ms of inactivity or a 500 ms limit. Recorder then
+finishes queued writes and closes the FITS files. The service allows 10 s
+for shutdown before forced termination. Transport has no disk acknowledgement.
+Check the logs for drops, write errors and forced stops before using the data.
 
 ## Result ports
 

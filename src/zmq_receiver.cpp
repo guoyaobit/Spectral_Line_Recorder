@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <csignal>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -42,6 +43,14 @@
 #endif
 
 namespace {
+static_assert(std::atomic<bool>::is_always_lock_free);
+std::atomic<bool> stopping{false};
+std::atomic<bool> write_failed{false};
+
+void request_stop(int) {
+  stopping.store(true, std::memory_order_relaxed);
+}
+
 
 constexpr uint32_t SPECTRUM_MAGIC = 0x534C5231U;
 constexpr uint16_t SPECTRUM_VERSION_V3 = 3;
@@ -248,6 +257,7 @@ struct CompletedSpectrum {
 };
 
 struct SpectrumWriteQueue {
+  bool finished = false;
   std::mutex mutex;
   std::condition_variable ready;
   std::deque<std::unique_ptr<CompletedSpectrum>> jobs;
@@ -296,6 +306,7 @@ void write_spectrum_frame(const CompletedSpectrum &result) {
           static_cast<unsigned>(header.window_id));
       if (filename_length < 0 ||
           static_cast<size_t>(filename_length) >= sizeof(writer.basefilename)) {
+        write_failed = true;
         cfg.logger_->error(
             "SDFITS base filename is too long for subband {}, window {}",
             header.subband_id, header.window_id);
@@ -306,6 +317,7 @@ void write_spectrum_frame(const CompletedSpectrum &result) {
       const uint64_t start_ns = header.integration_start_ns;
       if (!spectrum_time::format_fits_utc(start_ns, writer.hdr.date_obs,
                                           sizeof(writer.hdr.date_obs))) {
+        write_failed = true;
         cfg.logger_->error("Failed to format DATE-OBS for timestamp {}",
                            start_ns);
         return;
@@ -333,6 +345,7 @@ void write_spectrum_frame(const CompletedSpectrum &result) {
         return;
       }
       if (create_status != 0) {
+        write_failed = true;
         cfg.logger_->error(
             "Failed to create SDFITS file for subband {}, window {}, beam "
             "{}, status={}",
@@ -368,6 +381,7 @@ void write_spectrum_frame(const CompletedSpectrum &result) {
   writer.data_columns.exposure = header.exposure;
   const int write_status = writer.sdfits_write_subint();
   if (write_status != 0) {
+    write_failed = true;
     cfg.logger_->error(
         "Failed to write SDFITS row to {}, server={}, sequence={}, status={}",
         writer.filename, result.server_id, result.sequence, write_status);
@@ -414,7 +428,8 @@ void spectrum_writer_worker(size_t index) {
     std::unique_ptr<CompletedSpectrum> job;
     {
       std::unique_lock<std::mutex> lock(queue.mutex);
-      queue.ready.wait(lock, [&queue] { return !queue.jobs.empty(); });
+      queue.ready.wait(lock, [&queue] { return queue.finished || !queue.jobs.empty(); });
+      if (queue.jobs.empty()) break;
       job = std::move(queue.jobs.front());
       queue.jobs.pop_front();
       queue.queued_bytes -= job->payload_bytes;
@@ -596,8 +611,9 @@ void continuum_worker() {
     {
       std::unique_lock<std::mutex> lock(continuum_queue.mutex);
       continuum_queue.ready.wait_for(lock, std::chrono::seconds(1), [] {
-        return !continuum_queue.jobs.empty();
+        return !continuum_queue.accepting || !continuum_queue.jobs.empty();
       });
+      if (!continuum_queue.accepting && continuum_queue.jobs.empty()) break;
       if (!continuum_queue.jobs.empty()) {
         result = continuum_queue.jobs.front();
         continuum_queue.jobs.pop_front();
@@ -696,7 +712,10 @@ void receive_worker(void *context, size_t receiver_index, uint16_t port,
       static_cast<int64_t>(sizeof(spectrum_transport_header) +
                            sizeof(spectrum_header)) +
       static_cast<int64_t>(MAX_SPECTRUM_CHANNELS) * 4 * sizeof(float);
-  if (zmq_setsockopt(socket, ZMQ_LINGER, &linger, sizeof(linger)) != 0 ||
+  const int receive_timeout_ms = 50;
+  if (zmq_setsockopt(socket, ZMQ_RCVTIMEO, &receive_timeout_ms,
+                     sizeof(receive_timeout_ms)) != 0 ||
+      zmq_setsockopt(socket, ZMQ_LINGER, &linger, sizeof(linger)) != 0 ||
       zmq_setsockopt(socket, ZMQ_AFFINITY, &io_affinity,
                      sizeof(io_affinity)) != 0 ||
       zmq_setsockopt(socket, ZMQ_RCVHWM, &receive_hwm,
@@ -734,11 +753,27 @@ void receive_worker(void *context, size_t receiver_index, uint16_t port,
   uint64_t duplicate_events = 0;
   cfg.logger_->info("ZeroMQ receiver started on tcp://*:{}", port);
 
+  // After upstream stops, drain until one quiet interval, bounded even
+  // if a sender is still running. Only the socket owner performs receives.
+  using Clock = std::chrono::steady_clock;
+  auto deadline = Clock::time_point::max();
   while (true) {
+    if (stopping.load(std::memory_order_relaxed)) {
+      if (deadline == Clock::time_point::max())
+        deadline = Clock::now() + std::chrono::milliseconds(500);
+      if (Clock::now() >= deadline) {
+        cfg.logger_->warn("Receive drain timed out on port {}", port);
+        break;
+      }
+    }
     ZmqMessage message;
     const int received = message.receive(socket);
     if (received < 0) {
       const int error = zmq_errno();
+      if (error == EAGAIN) {
+        if (deadline != Clock::time_point::max()) break;
+        continue;
+      }
       if (error == ETERM)
         break;
       if (error != EINTR)
@@ -868,6 +903,14 @@ void initialize_recorder_cpu_affinity() {
 }
 
 int receive_results() {
+  struct sigaction action{};
+  action.sa_handler = request_stop;
+  sigemptyset(&action.sa_mask);
+  action.sa_flags = SA_RESTART;
+  if (sigaction(SIGTERM, &action, nullptr) || sigaction(SIGINT, &action, nullptr)) {
+    cfg.logger_->critical("Cannot install stop handler: {}", std::strerror(errno));
+    return -1;
+  }
   if (cfg.result_ports.empty()) {
     cfg.logger_->critical("result_ports must contain at least one TCP port");
     return -1;
@@ -905,13 +948,6 @@ int receive_results() {
         cpu_for_slot(0), cpu_slot_list(1, io_threads),
         cpu_slot_list(1 + io_threads, cfg.result_ports.size()),
         cpu_slot_list(writer_cpu_slot(0), writer_threads));
-  }
-
-  if (cfg.observation_mode == ObservationMode::SPECTRAL) {
-    for (size_t i = 0; i < SPECTRUM_WRITER_COUNT; ++i)
-      std::thread(spectrum_writer_worker, i).detach();
-  } else {
-    std::thread(continuum_worker).detach();
   }
 
   if (cfitsio_supports_parallel_io())
@@ -957,6 +993,14 @@ int receive_results() {
       "are pinned, but the ZeroMQ I/O pool cannot be CPU-bound");
 #endif
 
+  std::vector<std::thread> output_threads;
+  if (cfg.observation_mode == ObservationMode::SPECTRAL) {
+    for (size_t i = 0; i < SPECTRUM_WRITER_COUNT; ++i)
+      output_threads.emplace_back(spectrum_writer_worker, i);
+  } else {
+    output_threads.emplace_back(continuum_worker);
+  }
+
   ReceiverStartup startup;
   std::vector<std::thread> receivers;
   receivers.reserve(cfg.result_ports.size());
@@ -975,14 +1019,38 @@ int receive_results() {
     cfg.logger_->critical(
         "At least one ZeroMQ result endpoint failed to start");
     zmq_ctx_shutdown(context);
-    for (auto &receiver : receivers)
-      receiver.join();
-    zmq_ctx_term(context);
-    return -1;
   }
 
   for (auto &receiver : receivers)
     receiver.join();
 
-  return 0;
+  // No producer can enqueue after this point. Wake idle writers and let
+  // active writers consume the remaining jobs before closing shared files.
+  for (auto &queue : spectrum_write_queues) {
+    {
+      std::lock_guard<std::mutex> lock(queue.mutex);
+      queue.finished = true;
+    }
+    queue.ready.notify_one();
+  }
+  {
+    std::lock_guard<std::mutex> lock(continuum_queue.mutex);
+    continuum_queue.accepting = false;
+  }
+  continuum_queue.ready.notify_one();
+  for (auto &worker : output_threads)
+    worker.join();
+
+  for (auto &entry : writers) {
+    if (entry.second && entry.second->writer.sdfits_close() != 0) {
+      cfg.logger_->error("Failed to close {}", entry.second->writer.filename);
+      write_failed = true;
+    }
+  }
+  if (cfg.observation_mode == ObservationMode::CONTINUUM)
+    continuum_fits.close();
+  while (zmq_ctx_term(context) != 0) {
+    if (zmq_errno() != EINTR) return -1;
+  }
+  return (startup.failed || write_failed.load()) ? -1 : 0;
 }
