@@ -136,8 +136,19 @@ the deployed `config.yaml`.
 The working directory must remain the installation directory: Recorder reads
 both configuration and the FITS template there. Systemd captures console logs in the journal.
 
-For persistent archives, install the same journald policy used on the
-processing nodes. It applies to the whole host journal. The configured
+The Ansible Recorder deployment installs persistent journald storage and
+archives new service messages to `/var/log/spectral-line/recorder.log`.
+The project timer checks rotation every 10 minutes. Use
+`systemctl list-timers spectral-line-logrotate.timer` to verify the schedule.
+Each file rotates daily or at the first check above 128 MiB. Retention is
+up to 1024 rotated files per log and 365 days. Monitor disk space separately.
+
+`Debug: false` (the default) selects info and higher levels. Set `Debug: true`
+to include debug messages on the next start. Existing configurations retain
+their settings during deployment.
+
+For manual installations, the following commands configure only journald.
+The policy applies to the whole host journal. The configured
 limits are 64 GiB total, 10 GiB free-space target, and 365 days of retention.
 Files rotate at 128 MiB or after one day, with a file-count limit of 1024.
 Space and file-count limits can shorten retention.

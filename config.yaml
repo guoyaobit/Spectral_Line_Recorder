@@ -1,5 +1,5 @@
 
-Debug: true
+Debug: false
 # Optional. The system controller sets the same unique value on the Recorder
 # and every GPU node. If omitted, Recorder expects spectrum obs_id=0 and writes
 # to a UTC directory such as Storage_folder/M87_ON_2026-09-25_14-30-12.317Z/.

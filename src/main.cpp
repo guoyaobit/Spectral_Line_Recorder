@@ -13,5 +13,12 @@ int main()
     if (!cfg.initFromYaml("config.yaml"))
         return 1;
 
-    return receive_results() == 0 ? 0 : 1;
+    const int status = receive_results() == 0 ? 0 : 1;
+    const auto overwritten = spdlog::thread_pool()->overrun_counter();
+    spdlog::shutdown();
+    // Report through the same sink without putting another entry in the queue.
+    if (overwritten)
+        spdlog::logger("shutdown", cfg.logger_->sinks().front())
+            .warn("Async log queue entries overwritten: {}", overwritten);
+    return status;
 }

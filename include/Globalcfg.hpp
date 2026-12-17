@@ -102,10 +102,10 @@ public:
             "async_logger",
             std::make_shared<spdlog::sinks::stdout_sink_mt>(),
             spdlog::thread_pool(),
-            spdlog::async_overflow_policy::block);
+            spdlog::async_overflow_policy::overrun_oldest);
         spdlog::set_default_logger(logger_);
         spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [thread %t] [%^%l%$] %v");
-        spdlog::set_level(spdlog::level::debug);
+        spdlog::set_level(spdlog::level::info);
         spdlog::flush_every(std::chrono::seconds(1));
     }
     // default para
@@ -130,8 +130,9 @@ public:
         {
             YAML::Node config = YAML::LoadFile(filename);
             sdfits_metadata = config["sdfits_metadata"];
-            if (config["Debug"])
-                Debug_mode = config["Debug"].as<bool>();
+            Debug_mode = config["Debug"] ? config["Debug"].as<bool>() : false;
+            logger_->set_level(Debug_mode ? spdlog::level::debug
+                                          : spdlog::level::info);
             if (config["observation_mode"])
                 observation_mode = parseObservationMode(config["observation_mode"]);
             const YAML::Node ports = config["result_ports"];
