@@ -240,8 +240,9 @@ not recompilation.
 
 In continuum mode each processing server sends one `float` scalar for every
 physical-subband/beam input and integration. The receiver groups results by
-the compensated VDIF integration timestamp, with a 1 microsecond matching
-tolerance. Its identity is `(global subband ID, beam ID)`, so duplicates are
+the exact PFB-corrected VDIF window start and noise state. ON and OFF may
+share the same TIME. Their centre timestamps are checked within each group
+with a 1 microsecond tolerance. Its identity is `(global subband ID, beam ID)`, so duplicates are
 not counted twice. Power is accumulated in `double` precision and written only
 when `continuum_inputs` unique values have arrived.
 
@@ -279,7 +280,7 @@ result can enter a Writer queue. A full Writer queue drops the complete result
 and records the drop; partial SDFITS rows are never written.
 
 Version 3 adds an explicit PFB-corrected integration start timestamp.
-The existing centre timestamp calculation is retained.
+The centre timestamp refers to the common window, including blanked time.
 `EXPOSURE` remains the accumulated live time; blanked periods
 and the other noise state are excluded. SDFITS `TIME` and the initial
 `DATE-OBS`/`MJD-OBS`/`STTMJD` use the explicit start, even when a calibration

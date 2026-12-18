@@ -468,54 +468,37 @@ struct ContinuumFrame {
       std::chrono::steady_clock::now();
 };
 
-std::map<uint64_t, ContinuumFrame> continuum_map;
+// CAL ON and OFF share a VDIF window but are independent integrations.
+using ContinuumKey = std::pair<uint64_t, uint8_t>;
+std::map<ContinuumKey, ContinuumFrame> continuum_map;
 constexpr uint64_t CONTINUUM_TIME_TOLERANCE_NS = 1000;
 constexpr auto CONTINUUM_FRAME_TIMEOUT = std::chrono::seconds(5);
 auto last_continuum_cleanup = std::chrono::steady_clock::now();
 
-std::map<uint64_t, ContinuumFrame>::iterator
-find_continuum_frame(uint64_t timestamp_ns) {
-  auto it = continuum_map.lower_bound(timestamp_ns);
-  if (it != continuum_map.end()) {
-    const uint64_t difference = it->first >= timestamp_ns
-                                    ? it->first - timestamp_ns
-                                    : timestamp_ns - it->first;
-    if (difference <= CONTINUUM_TIME_TOLERANCE_NS)
-      return it;
-  }
-  if (it != continuum_map.begin()) {
-    auto previous = std::prev(it);
-    const uint64_t difference = previous->first >= timestamp_ns
-                                    ? previous->first - timestamp_ns
-                                    : timestamp_ns - previous->first;
-    if (difference <= CONTINUUM_TIME_TOLERANCE_NS)
-      return previous;
-  }
-  return continuum_map.end();
-}
-
 void accumulate_continuum(const ContinuumResult &result) {
   const uint32_t input_id =
       (static_cast<uint32_t>(result.subband_id) << 1) | result.beam_id;
-  auto it = find_continuum_frame(result.timestamp_ns);
+  const ContinuumKey key{result.integration_start_ns, result.noise_state};
+  auto it = continuum_map.find(key);
   if (it == continuum_map.end()) {
     ContinuumFrame frame;
     frame.timestamp_ns = result.timestamp_ns;
     frame.integration_start_ns = result.integration_start_ns;
     frame.exposure = result.exposure;
     frame.noise_state = result.noise_state;
-    it = continuum_map.emplace(result.timestamp_ns, std::move(frame)).first;
+    it = continuum_map.emplace(key, std::move(frame)).first;
   }
 
   ContinuumFrame &frame = it->second;
-  if (frame.noise_state != result.noise_state ||
-      frame.integration_start_ns != result.integration_start_ns ||
+  const auto delta = std::max(frame.timestamp_ns, result.timestamp_ns) -
+                     std::min(frame.timestamp_ns, result.timestamp_ns);
+  if (delta > CONTINUUM_TIME_TOLERANCE_NS ||
       std::abs(frame.exposure - result.exposure) > 1.0e-6f) {
     cfg.logger_->error(
-        "Discarded inconsistent continuum integration: timestamp={}, "
-        "first exposure/state={}/{}, received exposure/state={}/{}",
-        result.timestamp_ns, frame.exposure, frame.noise_state,
-        result.exposure, result.noise_state);
+        "Discarded inconsistent continuum integration: start={}, state={}, "
+        "centers={}/{}, exposures={}/{}",
+        result.integration_start_ns, result.noise_state, frame.timestamp_ns,
+        result.timestamp_ns, frame.exposure, result.exposure);
     continuum_map.erase(it);
     return;
   }
@@ -550,8 +533,8 @@ void discard_expired_continuum_frames() {
     if (now - it->second.created_at >= CONTINUUM_FRAME_TIMEOUT) {
       cfg.logger_->warn(
           "Discarded incomplete continuum integration: timestamp={}, "
-          "received={}/{}, total_power={}",
-          it->second.timestamp_ns, it->second.received_inputs,
+          "state={}, received={}/{}, total_power={}",
+          it->second.timestamp_ns, it->second.noise_state, it->second.received_inputs,
           cfg.continuum_inputs, it->second.power);
       it = continuum_map.erase(it);
     } else {
