@@ -240,7 +240,7 @@ not recompilation.
 
 In continuum mode each processing server sends one `float` scalar for every
 physical-subband/beam input and integration. The receiver groups results by
-the exact PFB-corrected VDIF window start and noise state. ON and OFF may
+the exact transmitted VDIF window start and noise state. ON and OFF may
 share the same TIME. Their centre timestamps are checked within each group
 with a 1 microsecond tolerance. Its identity is `(global subband ID, beam ID)`, so duplicates are
 not counted twice. Power is accumulated in `double` precision and written only
@@ -250,6 +250,25 @@ For all eight servers, `continuum_inputs` is `8 * 4 * 2 = 64`; for two enabled
 servers it is 16. Non-finite values, inconsistent exposure/noise states, and
 incomplete integrations are discarded. An incomplete integration times out
 after five seconds; the recorder never writes a partial continuum sum.
+
+### Continuum FITS headers
+
+Each observation produces `tp.fits` with the original TIME, EXPOSURE, DATA and
+CAL_ON columns. TIME is UTC MJD at the window start. The primary header
+uses object, source_on, Observation_ID (when set), and sdfits_metadata
+for the source, telescope, instrument, optional ICRS pointing and site.
+Optional sdfits_metadata.observer and sdfits_metadata.tcal_k supply OBSERVER
+and TCAL (effective temperature of the combined signal in K). Omit tcal_k
+unless this calibration is known. NINPUTS counts subband/beam contributions. NSUBBAND=1 in the CONTINUUM
+extension describes the single aggregated output.
+
+The first complete group supplies DATE-OBS, MJD-OBS, CAL_MODE and INTTIME.
+INTTIME is twice the transmitted centre minus start difference in seconds
+(1 ns shorter for an odd nanosecond window). EXPOSURE remains the live
+time of each state. RF edges FREQMIN/FREQMAX and BANDWID in Hz describe
+the union of valid input bands in that group, counting overlapping beams
+once. OBSFREQ is present only for contiguous coverage. Keep the input
+mapping and window settings fixed throughout the observation.
 
 ## Build
 
@@ -279,7 +298,8 @@ transport version, reserved field, server/subband mapping, payload size, and seq
 result can enter a Writer queue. A full Writer queue drops the complete result
 and records the drop; partial SDFITS rows are never written.
 
-Version 3 adds an explicit PFB-corrected integration start timestamp.
+Version 3 adds an explicit integration start timestamp. Only spectral-line
+processing applies the PFB delay correction to the current output.
 The centre timestamp refers to the common window, including blanked time.
 `EXPOSURE` remains the accumulated live time; blanked periods
 and the other noise state are excluded. SDFITS `TIME` and the initial

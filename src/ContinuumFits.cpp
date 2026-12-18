@@ -1,6 +1,7 @@
 #include "ContinuumFits.h"
 #include "time_utils.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -16,13 +17,12 @@ ContinuumFits::~ContinuumFits()
     close();
 }
 bool ContinuumFits::create(const std::string &filename,
-                           double integration_time_sec)
+                           const ContinuumMetadata &meta)
 {
     close();
 
     m_status = 0;
     m_row = 0;
-    m_integration_time_sec = integration_time_sec;
 
     if (filename.empty() || filename.front() == '!')
         return false;
@@ -54,16 +54,30 @@ bool ContinuumFits::create(const std::string &filename,
         return false;
     }
 
-    /*
-     * Integration time
-     */
-    fits_update_key(
-        m_fptr,
-        TDOUBLE,
-        "INTTIME",
-        &m_integration_time_sec,
-        "Integration time [s]",
-        &m_status);
+    const auto text = [&](const char *key, const std::string &value) {
+        if (!value.empty())
+            fits_update_key_longstr(m_fptr, key, value.c_str(), nullptr, &m_status);
+    };
+    const auto number = [&](const char *key, double value, const char *comment) {
+        if (std::isfinite(value))
+            fits_update_key(m_fptr, TDOUBLE, key, &value, comment, &m_status);
+    };
+    text("OBJECT", meta.object);
+    text("OBSERVER", meta.observer);
+    number("TCAL", meta.tcal, "[K] Effective calibration temperature");
+    text("TELESCOP", meta.telescope);
+    text("INSTRUME", meta.instrument);
+    text("OBSID", meta.obs_id);
+    text("SRCSTATE", meta.source_on ? "ON" : "OFF");
+    text("OBSMODE", "CONTINUUM");
+    int inputs = meta.inputs;
+    fits_update_key(m_fptr, TINT, "NINPUTS", &inputs, "Required subband/beam inputs per row", &m_status);
+    if (std::isfinite(meta.ra) || std::isfinite(meta.dec)) text("RADESYS", "ICRS");
+    number("RA", meta.ra, "[deg] Pointing right ascension");
+    number("DEC", meta.dec, "[deg] Pointing declination");
+    number("SITELONG", meta.lon, "[deg] East longitude");
+    number("SITELAT", meta.lat, "[deg] Latitude");
+    number("SITEELEV", meta.height, "[m] Elevation");
 
     char timesys[] = "UTC";
     fits_update_key(
@@ -128,6 +142,10 @@ bool ContinuumFits::create(const std::string &filename,
      * NPOL     = 1
      * NSUBBAND = 1
      */
+    double zero = 0;
+    fits_update_key(m_fptr, TDOUBLE, "MJDREF", &zero, "TIME is absolute MJD", &m_status);
+    fits_update_key(m_fptr, TSTRING, "TIMEUNIT", tunit[0], "Unit of TIME", &m_status);
+    fits_update_key(m_fptr, TDOUBLE, "TIMEPIXR", &zero, "Window start", &m_status);
     int nchan = 1;
     int npol = 1;
     int nsubband = 1;
@@ -176,12 +194,38 @@ bool ContinuumFits::create(const std::string &filename,
     return m_status == 0;
 }
 
+// Merge overlapping RF bands so two beams do not double the bandwidth.
+void ContinuumFits::write_band_header(ContinuumBands &bands)
+{
+    if (bands.empty()) return;
+    for (const auto &[lo, hi] : bands)
+        if (!std::isfinite(lo) || !std::isfinite(hi) || hi <= lo) return;
+    std::sort(bands.begin(), bands.end());
+    double low = bands.front().first, high = bands.front().second;
+    double width = high - low;
+    bool contiguous = true;
+    for (const auto &[lo, hi] : bands) {
+        if (lo > high) contiguous = false;
+        if (hi > high) width += hi - std::max(high, lo);
+        high = std::max(high, hi);
+    }
+    fits_update_key(m_fptr, TSTRING, "FREQTYPE", const_cast<char *>("RF"), nullptr, &m_status);
+    fits_update_key(m_fptr, TDOUBLE, "FREQMIN", &low, "[Hz] Lowest input edge", &m_status);
+    fits_update_key(m_fptr, TDOUBLE, "FREQMAX", &high, "[Hz] Highest input edge", &m_status);
+    fits_update_key(m_fptr, TDOUBLE, "BANDWID", &width, "[Hz] Union of input bands", &m_status);
+    if (contiguous) {
+        double centre = low + width / 2;
+        fits_update_key(m_fptr, TDOUBLE, "OBSFREQ", &centre, "[Hz] RF band centre", &m_status);
+    }
+}
+
 bool ContinuumFits::write(uint64_t start_ns,
                           double total_power,
                           double exposure_sec,
-                          int noise_state)
+                          int noise_state, uint64_t centre_ns, bool cal_mode,
+                          ContinuumBands &bands)
 {
-    if (m_fptr == nullptr)
+    if (m_fptr == nullptr || centre_ns <= start_ns)
         return false;
 
     m_status = 0;
@@ -199,16 +243,20 @@ bool ContinuumFits::write(uint64_t start_ns,
         fits_get_hdu_num(m_fptr, &table_hdu);
         fits_movabs_hdu(m_fptr, 1, nullptr, &m_status);
 
-        m_integration_time_sec = exposure_sec;
+        // Sender truncates the half-window to whole nanoseconds.
+        double window_sec = 2.0 * (centre_ns - start_ns) / 1e9;
+        char sync[] = "SYNC", off[] = "OFF";
+        fits_update_key(m_fptr, TSTRING, "CAL_MODE", cal_mode ? sync : off,
+                        "Noise diode switching mode", &m_status);
+        write_band_header(bands);
         fits_update_key(
-            m_fptr, TDOUBLE, "INTTIME", &m_integration_time_sec,
-            "Integration time [s]", &m_status);
+            m_fptr, TDOUBLE, "INTTIME", &window_sec,
+            "[s] VDIF window duration, not live exposure", &m_status);
         fits_update_key(
             m_fptr, TSTRING, "DATE-OBS", date_obs,
             "UTC observation start", &m_status);
-        fits_update_key(
-            m_fptr, TDOUBLE, "MJD-OBS",
-            &time_mjd,
+        fits_update_key_dbl(
+            m_fptr, "MJD-OBS", time_mjd, 16,
             "UTC observation start [MJD]", &m_status);
 
         fits_movabs_hdu(m_fptr, table_hdu, nullptr, &m_status);

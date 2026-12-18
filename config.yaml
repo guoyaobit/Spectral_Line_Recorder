@@ -10,6 +10,9 @@ source_on: true              # SRCSTATE: ON=true, OFF=false; also used in filena
 sdfits_metadata:
   telescope: NSRT            # TELESCOP
   instrument: 7mm            # INSTRUME
+  # Optional continuum header fields. Only set tcal_k for a measured aggregate value.
+  # observer: Name           # OBSERVER
+  # tcal_k: 8.0              # TCAL in K (example only)
   # Actual ICRS pointing in degrees; OFF scans need their actual pointing.
   # ra_deg: 9.1979583333      # CRVAL4
   # dec_deg: 63.4839166667    # CRVAL5

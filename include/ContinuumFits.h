@@ -2,8 +2,21 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
+#include <vector>
+#include <cmath>
 
 #include <fitsio.h>
+
+struct ContinuumMetadata {
+    std::string object, telescope, instrument, obs_id, observer;
+    double tcal = NAN;
+    bool source_on = true;
+    int inputs = 0;
+    double ra = NAN, dec = NAN, lon = NAN, lat = NAN, height = NAN;
+};
+
+using ContinuumBands = std::vector<std::pair<double, double>>;
 
 class ContinuumFits
 {
@@ -12,13 +25,16 @@ public:
     ~ContinuumFits();
 
     bool create(const std::string &filename,
-                double integration_time_sec);
+                const ContinuumMetadata &meta);
 
     // Explicit integration start, not centre minus half the live exposure.
     bool write(uint64_t start_ns,
                double total_power,
                double exposure_sec,
-               int noise_state);
+               int noise_state, uint64_t centre_ns, bool cal_mode,
+               ContinuumBands &bands);
+
+    bool needs_header() const { return m_row == 0; }
 
     void close();
 
@@ -33,5 +49,5 @@ private:
     int m_status;
     uint64_t m_row;
 
-    double m_integration_time_sec;
+    void write_band_header(ContinuumBands &bands);
 };

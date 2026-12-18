@@ -447,6 +447,8 @@ struct ContinuumResult {
   float power;
   float exposure;
   uint8_t noise_state;
+  bool cal_mode;
+  double band_start, band_end;
 };
 
 struct ContinuumQueue {
@@ -460,6 +462,8 @@ struct ContinuumFrame {
   uint64_t timestamp_ns = 0;
   uint64_t integration_start_ns = 0;
   double power = 0.0;
+  bool cal_mode = false;
+  ContinuumBands bands;
   uint32_t received_inputs = 0;
   std::unordered_set<uint32_t> inputs;
   float exposure = 0.0;
@@ -486,13 +490,14 @@ void accumulate_continuum(const ContinuumResult &result) {
     frame.integration_start_ns = result.integration_start_ns;
     frame.exposure = result.exposure;
     frame.noise_state = result.noise_state;
+    frame.cal_mode = result.cal_mode;
     it = continuum_map.emplace(key, std::move(frame)).first;
   }
 
   ContinuumFrame &frame = it->second;
   const auto delta = std::max(frame.timestamp_ns, result.timestamp_ns) -
                      std::min(frame.timestamp_ns, result.timestamp_ns);
-  if (delta > CONTINUUM_TIME_TOLERANCE_NS ||
+  if (frame.cal_mode != result.cal_mode || delta > CONTINUUM_TIME_TOLERANCE_NS ||
       std::abs(frame.exposure - result.exposure) > 1.0e-6f) {
     cfg.logger_->error(
         "Discarded inconsistent continuum integration: start={}, state={}, "
@@ -511,11 +516,15 @@ void accumulate_continuum(const ContinuumResult &result) {
     return;
   }
 
+  if (continuum_fits.needs_header())
+    frame.bands.emplace_back(result.band_start, result.band_end);
   frame.power += result.power;
   ++frame.received_inputs;
   if (frame.received_inputs == static_cast<uint32_t>(cfg.continuum_inputs)) {
     if (!continuum_fits.write(frame.integration_start_ns, frame.power, frame.exposure,
-                              frame.noise_state)) {
+                              frame.noise_state, frame.timestamp_ns,
+                              frame.cal_mode, frame.bands)) {
+      write_failed = true;
       cfg.logger_->error(
           "Failed to write complete continuum integration: timestamp={}, "
           "inputs={}",
@@ -565,13 +574,14 @@ bool enqueue_continuum(ContinuumResult result) {
   return true;
 }
 
-void continuum_worker() {
+void continuum_worker(ContinuumMetadata meta) {
   bind_current_thread(writer_cpu_slot(0), "continuum");
   const std::string filename =
       cfg.folder + "/tp.fits";
   std::error_code path_error;
   const bool already_exists = std::filesystem::exists(filename, path_error);
-  if (already_exists || !continuum_fits.create(filename, 0)) {
+  if (already_exists || !continuum_fits.create(filename, meta)) {
+    if (!already_exists) write_failed = true;
     if (already_exists)
       cfg.logger_->warn(
           "Continuum FITS already exists: {}. Skipping this output for this run.",
@@ -655,7 +665,8 @@ bool validate_header(const spectrum_header &header, size_t payload_bytes) {
     return false;
 
   if (cfg.observation_mode == ObservationMode::CONTINUUM)
-    return header.window_id == 0 && payload_bytes == sizeof(float);
+    return header.timestamp_ns > header.integration_start_ns &&
+           header.window_id == 0 && payload_bytes == sizeof(float);
 
   const size_t expected =
       static_cast<size_t>(header.n_channels) * 4 * sizeof(float);
@@ -855,7 +866,8 @@ void receive_worker(void *context, size_t receiver_index, uint16_t port,
       enqueue_continuum(ContinuumResult{
           header.timestamp_ns, header.integration_start_ns,
           header.integration_id, header.subband_id,
-          header.beam_id, power, header.exposure, header.noise_state});
+          header.beam_id, power, header.exposure, header.noise_state,
+          header.cal_mode != 0, header.subband_start_freq, header.subband_end_freq});
     } else {
       const size_t payload_offset =
           sizeof(spectrum_transport_header) + sizeof(spectrum_header);
@@ -897,6 +909,37 @@ int receive_results() {
   if (cfg.result_ports.empty()) {
     cfg.logger_->critical("result_ports must contain at least one TCP port");
     return -1;
+  }
+
+  ContinuumMetadata meta;
+  if (cfg.observation_mode == ObservationMode::CONTINUUM) {
+    try {
+      // Reuse the same pointing/site validation and defaults as SDFITS.
+      sdfits scan;
+      configure_sdfits_metadata(scan, cfg.sdfits_metadata, "", false, cfg.source_on);
+      meta.object = cfg.object.empty() ? "UNKNOWN" : cfg.object;
+      const auto &fields = cfg.sdfits_metadata;
+      if (fields.IsMap() && fields["observer"])
+        meta.observer = fields["observer"].as<std::string>();
+      if (fields.IsMap() && fields["tcal_k"]) {
+        meta.tcal = fields["tcal_k"].as<double>();
+        if (!std::isfinite(meta.tcal) || meta.tcal <= 0)
+          throw std::runtime_error("sdfits_metadata.tcal_k must be finite and positive");
+      }
+      meta.telescope = scan.hdr.telescope;
+      meta.instrument = scan.hdr.instrument;
+      meta.obs_id = cfg.Observation_ID;
+      meta.inputs = cfg.continuum_inputs;
+      meta.source_on = cfg.source_on;
+      meta.ra = scan.data_columns.ra;
+      meta.dec = scan.data_columns.dec;
+      meta.lon = scan.hdr.site_lon;
+      meta.lat = scan.hdr.site_lat;
+      meta.height = scan.hdr.site_height;
+    } catch (const std::exception &e) {
+      cfg.logger_->critical("Invalid continuum metadata: {}", e.what());
+      return -1;
+    }
   }
 
   std::ostringstream configured_ports;
@@ -981,7 +1024,7 @@ int receive_results() {
     for (size_t i = 0; i < SPECTRUM_WRITER_COUNT; ++i)
       output_threads.emplace_back(spectrum_writer_worker, i);
   } else {
-    output_threads.emplace_back(continuum_worker);
+    output_threads.emplace_back(continuum_worker, meta);
   }
 
   ReceiverStartup startup;
