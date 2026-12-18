@@ -76,6 +76,34 @@ The script does not perform baseline subtraction. See
 frequency and time metadata requirements, CLASS plotting commands, a complete
 NH3(1,1) example, and the validation checklist.
 
+## Local deployment on STORAGE
+
+Run from this checkout on Debian or Ubuntu between observations. Stop
+compute senders and any manually started Recorder first. Use root or a sudo-capable account.
+
+```sh
+bash deploy_local.sh
+```
+
+Use `bash deploy_local.sh --skip-deps` to skip APT when dependencies are installed.
+The script builds and tests before stopping the installed service. It installs
+the executable and FITS template under `/opt/Spectral_Line_Recorder`, updates the systemd
+unit and leaves the service stopped with the existing boot policy.
+Every local deployment, including `--skip-deps`, uses `config.yaml` from the
+directory where you run the command. Missing, empty or unreadable files stop
+deployment before installation. A changed installed configuration is backed
+up as `config.yaml.~1~`, `config.yaml.~2~`, etc. No hostname lookup is used.
+Run `git pull --ff-only`
+and repeat the command to upgrade. Check the installed configuration and
+data mounts before starting Recorder, then start the compute senders.
+
+```sh
+sudo systemctl start spectral-line-recorder
+sudo systemctl status spectral-line-recorder --no-pager -l
+```
+
+This installs Recorder only. Display tools and log collection are separate.
+
 ## Deploy with Ansible
 
 The deployment playbook lives in the
