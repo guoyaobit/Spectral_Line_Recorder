@@ -15,7 +15,7 @@ Restart=no
 KillSignal=SIGTERM
 KillMode=control-group
 TimeoutStopSec=10
-UMask=0027
+UMask=0022
 NoNewPrivileges=true
 
 [Install]

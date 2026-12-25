@@ -159,6 +159,11 @@ sudo install -m 0644 systemd/spectral-line-recorder.service /etc/systemd/system/
 sudo systemctl daemon-reload
 ```
 
+New observations use directories with mode 0755 and files with mode 0644.
+When running as root, Recorder prepares the plots subdirectory for the
+existing manager account. No user is created. Raw files remain owned by
+the recorder account. Existing observations retain their permissions.
+
 On upgrades, stop the service before replacing the executable, and preserve
 the deployed `config.yaml`.
 The working directory must remain the installation directory: Recorder reads
