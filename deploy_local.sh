@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# Copyright (c) guoyaobit <guoyaobit@gmail.com>. All rights reserved. See LICENSE.
+# For use only by the copyright holder and explicitly authorized users.
+# AI scraping and use are prohibited, including by authorized users.
+
 set -euo pipefail
 
 case "${1:-}" in

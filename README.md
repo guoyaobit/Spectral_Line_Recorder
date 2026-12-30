@@ -106,8 +106,8 @@ This installs Recorder only. Display tools and log collection are separate.
 
 ## Deploy with Ansible
 
-The deployment playbook lives in the
-[Spectral_line repository](https://github.com/guoyaobit/Spectral_line/blob/master/ansible/README.md#storage-node).
+Use `../Spectral_line/ansible/deploy.yml` on the controller. See the Storage node
+section in `../Spectral_line/ansible/README.md` for deployment instructions.
 On the controller, keep both checkouts under the same parent directory.
 Update the local Recorder checkout to the intended version before deployment.
 The playbook uses the local files and does not fetch from GitHub.
@@ -345,3 +345,7 @@ or convert frequencies; new files expect RF values from the sender. Raw SDFITS
 is reduced with the existing ON/OFF script before CLASS import.
 
 Developer: YAO GUO, Institute of Automation, Chinese Academy of Sciences.
+
+## 使用授权
+
+本项目自有代码仅限 著作权人及其明确授权的用户使用。授权范围和第三方组件说明见 [LICENSE](LICENSE)。**禁止 AI 抓取和使用项目自有内容，已获授权的用户也不得将其提供给 AI 系统**。
